@@ -32,7 +32,10 @@ from app.storage import create_complaint
 load_dotenv()  # reads .env if present
 
 _openai_client: OpenAI | None = None
-_MODEL: str = os.environ.get("OPENROUTER_MODEL", "openai/gpt-oss-120b:free")
+# Model selection: defaults to gpt-4o-mini (requires OPENROUTER_API_KEY with credits)
+# Free/cheap options depend on your OpenRouter account tier
+# To check available models on your account, visit: https://openrouter.ai/models
+_MODEL: str = os.environ.get("OPENROUTER_MODEL", "openai/gpt-4o-mini")
 
 
 def _get_client() -> OpenAI:
@@ -308,14 +311,30 @@ def triage_complaint(complaint_text: str, complaint_id: str | None = None) -> di
     while final_result is None and iteration < MAX_ITERATIONS:
         iteration += 1
         print(f"  [agent] Iteration {iteration}/{MAX_ITERATIONS} — calling model...", file=sys.stderr)
-        response = _get_client().chat.completions.create(
-            model=_MODEL,
-            messages=messages,
-            tools=tools,
-            tool_choice="auto",
-            temperature=0.2,
-            max_tokens=2048,
-        )
+        try:
+            response = _get_client().chat.completions.create(
+                model=_MODEL,
+                messages=messages,
+                tools=tools,
+                tool_choice="auto",
+                temperature=0.2,
+                max_tokens=2048,
+                timeout=30,
+            )
+        except Exception as exc:
+            # Log the failure in the reasoning trail and return a safe error
+            reasoning_log.append({
+                "step": "error",
+                "content": f"Model call failed: {type(exc).__name__}: {exc}",
+            })
+            return {
+                "complaint_id": complaint_id,
+                "category": None,
+                "urgency": None,
+                "action_taken": f"error: {type(exc).__name__}",
+                "explanation": "Agent failed to call model. See reasoning_log for details.",
+                "reasoning_log": reasoning_log,
+            }
 
         choice = response.choices[0]
         msg = choice.message

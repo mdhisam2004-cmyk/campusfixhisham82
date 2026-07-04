@@ -32,12 +32,22 @@ In the Render dashboard under "Environment":
 OPENROUTER_API_KEY=your-openrouter-api-key-here
 ```
 
-Get your key from [openrouter.ai/keys](https://openrouter.ai/keys)
+Get your key from [openrouter.ai/keys](https://openrouter.ai/keys). **Important:** Your account must have credits or a premium plan. Free tier models are heavily rate-limited and may be unavailable.
 
-### 5. Optional: Set Model (default is `openai/gpt-oss-120b:free`)
+### 4b. Choose a Model (Optional)
+By default, the app uses `openai/gpt-4o-mini` which is fast and cost-effective on OpenRouter.
+
+To check available models on your account and set a different one:
+1. Visit [openrouter.ai/models](https://openrouter.ai/models)
+2. Filter by your account tier (free/paid)
+3. Add to Render environment:
 ```
-OPENROUTER_MODEL=openai/gpt-oss-120b:free
+OPENROUTER_MODEL=openai/gpt-4o-mini
 ```
+
+**If you don't have credits**: Free tier is heavily rate-limited. Consider:
+- Adding credits to your OpenRouter account (~$5 USD for many requests)
+- Using your own API key (see setup below)
 
 ### 6. Deploy
 - Click "Create Web Service"
