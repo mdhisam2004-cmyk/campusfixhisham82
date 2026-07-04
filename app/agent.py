@@ -3,7 +3,7 @@ app/agent.py — Agent orchestration: LLM reasoning + tool execution.
 
 Exposes ``triage_complaint(complaint_text)`` which:
 1. Creates a complaint record in SQLite.
-2. Sends the text to an LLM (OpenRouter / Claude) with tool definitions.
+2. Sends the text to an LLM via OpenRouter/OpenAI-compatible API with tool definitions.
 3. Executes any tool calls the model requests and feeds results back.
 4. Loops until the model calls ``submit_final_triage``.
 5. Returns a structured result with the full reasoning trail.
@@ -11,7 +11,6 @@ Exposes ``triage_complaint(complaint_text)`` which:
 Environment variables
 ---------------------
 OPENROUTER_API_KEY   — Required. Get one at https://openrouter.ai/keys
-OPENROUTER_MODEL     — Model name (default "openai/gpt-oss-120b:free")
 """
 
 from __future__ import annotations
@@ -39,9 +38,12 @@ _MODEL: str = os.environ.get("OPENROUTER_MODEL", "openai/gpt-oss-120b:free")
 def _get_client() -> OpenAI:
     global _openai_client
     if _openai_client is None:
+        api_key = os.environ.get("OPENROUTER_API_KEY")
+        if not api_key:
+            raise ValueError("OPENROUTER_API_KEY environment variable not set. Get one at https://openrouter.ai/keys")
         _openai_client = OpenAI(
             base_url="https://openrouter.ai/api/v1",
-            api_key=os.environ["OPENROUTER_API_KEY"],
+            api_key=api_key,
         )
     return _openai_client
 
@@ -75,10 +77,10 @@ Classify the complaint into exactly one of these categories:
 """
 
 
-# ── OpenAI tool schemas ───────────────────────────────────────────────────
+# ── Tool schemas ─────────────────────────────────────────────────────────
 
 def _build_tool_schemas() -> list[dict]:
-    """Return the list of tool definitions in OpenAI function-calling format."""
+    """Return the tool definitions in OpenAI/OpenRouter function calling format."""
     return [
         {
             "type": "function",
@@ -94,7 +96,6 @@ def _build_tool_schemas() -> list[dict]:
                         }
                     },
                     "required": ["query"],
-                    "additionalProperties": False,
                 },
             },
         },
@@ -113,7 +114,6 @@ def _build_tool_schemas() -> list[dict]:
                         }
                     },
                     "required": ["department"],
-                    "additionalProperties": False,
                 },
             },
         },
@@ -145,7 +145,6 @@ def _build_tool_schemas() -> list[dict]:
                         },
                     },
                     "required": ["complaint_id", "category", "urgency", "summary"],
-                    "additionalProperties": False,
                 },
             },
         },
@@ -167,7 +166,6 @@ def _build_tool_schemas() -> list[dict]:
                         },
                     },
                     "required": ["complaint_id", "question"],
-                    "additionalProperties": False,
                 },
             },
         },
@@ -200,7 +198,6 @@ def _build_tool_schemas() -> list[dict]:
                         },
                     },
                     "required": ["category", "urgency", "action_taken", "explanation"],
-                    "additionalProperties": False,
                 },
             },
         },
@@ -231,14 +228,11 @@ def _execute_tool_call(tool_call: Any, complaint_id: str) -> dict:
         elif name == "check_department_availability":
             result = T.check_department_availability(**args)
         elif name == "draft_routing_ticket":
-            # Ensure the complaint_id from context is used
             args.setdefault("complaint_id", complaint_id)
             result = T.draft_routing_ticket(**args)
         elif name == "submit_final_triage":
-            # This tool returns structured output directly
             result = {**args, "_final": True}
         elif name == "ask_clarification":
-            # Ensure the complaint_id from context is used
             args.setdefault("complaint_id", complaint_id)
             result = T.ask_clarification(**args)
         else:
@@ -286,12 +280,10 @@ def triage_complaint(complaint_text: str, complaint_id: str | None = None) -> di
         explanation    — the model's reasoning in its own words
         reasoning_log  — list of every step (model messages, tool calls, results)
     """
-    # 1. Create or use existing complaint record
     if complaint_id is None:
         complaint = create_complaint(complaint_text)
         complaint_id = complaint.id
 
-    # 2. Build the message list
     messages: list[dict] = [
         {
             "role": "system",
@@ -313,7 +305,6 @@ def triage_complaint(complaint_text: str, complaint_id: str | None = None) -> di
     iteration = 0
     MAX_ITERATIONS = 12
 
-    # 3. Tool-calling loop
     while final_result is None and iteration < MAX_ITERATIONS:
         iteration += 1
         print(f"  [agent] Iteration {iteration}/{MAX_ITERATIONS} — calling model...", file=sys.stderr)
@@ -329,14 +320,12 @@ def triage_complaint(complaint_text: str, complaint_id: str | None = None) -> di
         choice = response.choices[0]
         msg = choice.message
 
-        # Log the model's response text
         if msg.content:
             reasoning_log.append({
                 "step": "model_response",
                 "content": msg.content,
             })
 
-        # No tool calls → ask model to use a tool
         if not msg.tool_calls:
             messages.append({
                 "role": "assistant",
@@ -351,7 +340,6 @@ def triage_complaint(complaint_text: str, complaint_id: str | None = None) -> di
             })
             continue
 
-        # Process each tool call
         assistant_msg: dict = {
             "role": "assistant",
             "content": msg.content or "",
@@ -370,18 +358,15 @@ def triage_complaint(complaint_text: str, complaint_id: str | None = None) -> di
         messages.append(assistant_msg)
 
         for tc in msg.tool_calls:
-            # Log the tool call
             reasoning_log.append({
                 "step": "tool_call",
                 "name": tc.function.name,
                 "arguments": json.loads(tc.function.arguments),
             })
 
-            # Execute
             tool_result = _execute_tool_call(tc, complaint_id)
             result_data = json.loads(tool_result["content"])
 
-            # Log the result
             reasoning_log.append({
                 "step": "tool_result",
                 "name": tc.function.name,
@@ -390,11 +375,9 @@ def triage_complaint(complaint_text: str, complaint_id: str | None = None) -> di
 
             messages.append(tool_result)
 
-            # Check if this was the final triage
             if tc.function.name == "submit_final_triage" and result_data.get("_final"):
                 final_result = result_data
                 break
-            # Check if the agent requested clarification
             if tc.function.name == "ask_clarification":
                 final_result = {
                     "_clarification": True,
@@ -402,7 +385,6 @@ def triage_complaint(complaint_text: str, complaint_id: str | None = None) -> di
                 }
                 break
 
-    # 4. Structure the final output
     if final_result is None:
         reasoning_log.append({
             "step": "error",
@@ -417,7 +399,6 @@ def triage_complaint(complaint_text: str, complaint_id: str | None = None) -> di
             "reasoning_log": reasoning_log,
         }
 
-    # Handle clarification result
     if final_result.get("_clarification"):
         question = final_result.get("question", "")
         return {
@@ -430,7 +411,6 @@ def triage_complaint(complaint_text: str, complaint_id: str | None = None) -> di
             "reasoning_log": reasoning_log,
         }
 
-    # Normal triage result
     return {
         "complaint_id": complaint_id,
         "category": final_result.get("category"),
